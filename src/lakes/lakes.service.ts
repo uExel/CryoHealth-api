@@ -505,8 +505,21 @@ export class LakesService {
       `SELECT l.*, ${latestScoreSql('l')} AS current_risk_score, ${knownPopulationSql('l')} AS downstream_population, ST_Y(l.geom::geometry) AS lat, ST_X(l.geom::geometry) AS lng, upper(l."currentTier"::text) AS current_tier, l."elevationM" AS elevation_m, d.name AS district_name FROM lakes l LEFT JOIN districts d ON d.id = l.district_id WHERE l.id = $1 LIMIT 1`,
       [id],
     );
+    // Prefer the risk-score observation table. It is currently empty in deployed
+    // environments while the pipeline writes to hazard_scores, so fall back to
+    // those computed scores rather than returning an empty chart. Confidence is
+    // deliberately null for the fallback — hazard_scores has no confidence column.
     const history = await this.dataSource.query(
-      `SELECT score, upper(tier) AS tier, confidence, observed_at FROM lake_risk_scores WHERE lake_id = $1 ORDER BY observed_at ASC LIMIT 120`,
+      `SELECT score, tier, confidence, observed_at FROM (
+        SELECT score, upper(tier) AS tier, confidence, observed_at
+        FROM lake_risk_scores WHERE lake_id = $1
+        UNION ALL
+        SELECT score, upper(tier::text) AS tier, NULL::numeric AS confidence, "computedAt" AS observed_at
+        FROM hazard_scores
+        WHERE "lakeId" = $1
+          AND NOT EXISTS (SELECT 1 FROM lake_risk_scores WHERE lake_id = $1)
+      ) h
+      ORDER BY observed_at ASC LIMIT 120`,
       [id],
     );
     const alerts = await this.dataSource.query(

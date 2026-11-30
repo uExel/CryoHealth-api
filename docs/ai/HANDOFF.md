@@ -1,27 +1,27 @@
-# HANDOFF — CryoHealth-api — 2026-11-22
-Session: chw-admin-list-district-clear  Model: claude-sonnet-5-5  Branch: fix/chw-admin-list-district-clear  Goal: none  Task: fix the 500 on GET /admin/chw-profiles, make a CHW's district clearable, trim phone values
+# HANDOFF — CryoHealth-api — 2026-11-30
+Session: lake-detail-history-fallback  Model: big-pickle  Branch: fix/lake-detail-history-fallback  Goal: resolve the remaining gap in uExel/cryohealth#1  Task: make public lake detail return real score history
 
 ## State
-`main` is at 050e073. #21, #22, #23, #30, #32, #33, #34, #45, the #43 fix (merged as #46) and #47 (CHW phone clear-on-edit) are merged, and CI and deploy were green for #47. One older PR, #31 (deduplicated push and email tier alerts), is deliberately still open (see "Not done"). This branch is open as its own PR.
+`main` is at 822db90. PR #49 is open on this branch; its `test` check passed and its `handoff-fresh` check failed because this file was not updated — this handoff is the fix. PR #31 remains deliberately held (see "Not done"). No PR was merged.
 
 ## Done this session
-- `GET /admin/chw-profiles` returned 500 on `main` and on #47. `listAdmin` in `src/chw-profiles/chw-profiles.service.ts` used `.orderBy('p.full_name')` together with `.take()` and joins; TypeORM then resolves the order-by against entity metadata, where the column name is unknown ("Cannot read properties of undefined (reading 'databaseName')"). It now orders by the property `p.fullName`. `findAllPublic` still uses `p.full_name`; it has no `take()` and works.
-- `update` did `profile.districtId = dto.district_id || undefined`, so a CHW's district could not be cleared (TypeORM skips undefined). A `null` district_id now sets null; omitted still leaves it alone. `ChwProfile.districtId` is `string | null` (`type: String` keeps the inferred column type) and `UpdateChwProfileDto.district_id` accepts `null`.
-- A non-empty phone is now trimmed on update and on create (`"  0345 "` is stored as `"0345"`), and a blank phone on create stores nothing.
-- `src/chw-profiles/chw-profiles.service.spec.ts` grew from 7 to 14 tests. Each of the four changes was reverted in turn and made at least one test fail.
+- `GET /lakes/:id/detail` read history only from `lake_risk_scores`, which has 0 rows in the dev database, so the dashboard's chart was empty while `hazard_scores` held 43 real rows across 6 lakes. History now prefers `lake_risk_scores` and falls back to `hazard_scores` for the same lake (oldest-first, max 120 points) via `NOT EXISTS`. Fallback rows carry `confidence: null` instead of a fabricated value.
+- Added a regression test for the fallback and an assertion that the existing `lake_risk_scores` path is still preferred.
+- Verified the fallback SQL against the dev database: 8 history rows for a sample lake.
+- Targeted tests 25/25; full suite 241/241 (22 suites). `npx tsc --noEmit` clean. ESLint on the two changed source files: 0 errors (66 pre-existing `any` warnings).
+- Updated this handoff so `uexel-handoff-check` can pass on the branch.
 
 ## Not done / deferred
-- Independent live verification of this branch is pending.
-- **Production lake seed:** the live API has 6 lakes because no deploy step seeds the 25 inventory lakes from #34 (`deploy.yml` runs `deploy.sh api` and then `scripts/seed-glaciers.ts`, never `scripts/seed-lakes.ts`; a throwaway database gave 0 lakes after migrations and 31 after `seed:lakes`). Production needs `npm run seed:lakes && npm run verify:lakes` run once by a human. It upserts by slug, and a re-run resets name, valley, district, dam type, source and location of the six named lakes to the seed values, so admin edits to those fields are lost. The owner decided not to add it to `deploy.yml`.
-- Same `|| undefined` pattern may exist elsewhere on update paths; only the CHW profile ones were checked.
+- PR #49 is open, not merged. Independent live verification after merge/deploy is pending; uExel/cryohealth#1 stays open until then.
 - **#31 is held, not merged.** It makes `SMTP_HOST` and `SMTP_FROM` required when `NODE_ENV=production`, and every merge to `main` auto-deploys, so the API would not boot unless the server `.env` has them. It also narrows lake-alert push to devices linked to a CHW or facility admin, so guest devices stop getting alerts they get today. Both need a human decision first.
+- **Production lake seed:** the live API has 6 lakes because no deploy step seeds the 25 inventory lakes from #34 (`deploy.yml` runs `deploy.sh api` and `scripts/seed-glaciers.ts`, never `scripts/seed-lakes.ts`). Production needs `npm run seed:lakes && npm run verify:lakes` run once by a human; re-running resets admin edits to the six named lakes. The owner decided not to add it to `deploy.yml`.
 - **Server env for push (#27):** `/opt/cryohealth/.env` needs `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`; production refuses to boot without them. Still unconfirmed.
-- **#23 rollout:** the `glaciers.source_url` column only exists after `npm run migration:run`, so glacier endpoints error until it is run. Then `npm run seed:glaciers && npm run verify:glaciers`. Check for duplicate non-null `rgi_id` first.
+- **#23 rollout:** the `glaciers.source_url` column only exists after `npm run migration:run`, so glacier endpoints error until then. Then `npm run seed:glaciers && npm run verify:glaciers`. Check for duplicate non-null `rgi_id` first.
 - Every merge to `main` auto-deploys: do not merge without the owner's go-ahead.
 - The local Postgres service on :5432 cannot create databases while the C: drive is full; verify against a throwaway cluster on E:.
 
 ## Next action
-Independent live check of this PR against a throwaway Postgres on E:; merge only after the owner says so.
+Confirm #49's checks are green, then let the owner merge it. After deploy, verify `GET /lakes/<id>/detail` returns a non-empty `history` and close uExel/cryohealth#1.
 
 ## Open questions for a human
 - The `uexel-handoff-check` workflow fails any PR that does not change `docs/ai/HANDOFF.md`, so parallel PRs all rewrite this one file and the second to merge conflicts here. Should it also accept a new file under `docs/ai/sessions/`? The workflow is copied in from uExel/cryo-harness, so the fix belongs there. — blocking: no
@@ -36,10 +36,10 @@ Independent live check of this PR against a throwaway Postgres on E:; merge only
 - none
 
 ## Files touched
-src/chw-profiles/chw-profiles.service.ts, src/chw-profiles/chw-profiles.service.spec.ts, src/chw-profiles/entities/chw-profile.entity.ts, src/chw-profiles/dto/update-chw-profile.dto.ts, docs/ai/HANDOFF.md
+src/lakes/lakes.service.ts, src/lakes/lakes.service.spec.ts, docs/ai/HANDOFF.md
 
 ## Verification status
-tests: 240/240 (22 suites)  tsc: clean  lint: eslint on `src/chw-profiles` shows no errors; prettier clean  review: none  qa: independent live check pending
+tests: 241/241 (22 suites)  tsc: clean  lint: eslint on changed files shows 0 errors (66 pre-existing warnings)  review: none  qa: fallback SQL 8 rows against dev DB; production check pending
 
 ## Resume with
-/uexel:orient   (then: gh pr list --repo uExel/CryoHealth-api --state open)
+/uexel:orient   (then: gh pr view 49 --repo uExel/CryoHealth-api)
