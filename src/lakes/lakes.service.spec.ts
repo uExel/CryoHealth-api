@@ -78,11 +78,35 @@ describe('LakesService', () => {
       .mockResolvedValueOnce([alertRow]) // alerts
       .mockResolvedValueOnce([]); // glaciers
     const detail = await service.lakeDetail('lake-1');
+    const historySql = dataSource.query.mock.calls[1][0] as string;
     const alertsSql = dataSource.query.mock.calls[2][0] as string;
+    expect(historySql).toContain('FROM lake_risk_scores');
     expect(alertsSql).toContain('FROM alerts');
     expect(alertsSql).toContain('status');
     expect(alertsSql).toContain('"clearedAt" AS cleared_at');
     expect(detail.alerts).toEqual([alertRow]);
+  });
+
+  it('lake detail falls back to hazard scores when risk-score observations are empty', async () => {
+    const historyRow = {
+      score: '0.5726',
+      tier: 'HIGH',
+      confidence: null,
+      observed_at: '2026-11-29T11:03:01.585Z',
+    };
+    dataSource.query
+      .mockResolvedValueOnce([{ id: 'lake-1' }]) // lake
+      .mockResolvedValueOnce([historyRow]) // history from hazard_scores
+      .mockResolvedValueOnce([]) // alerts
+      .mockResolvedValueOnce([]); // glaciers
+
+    const detail = await service.lakeDetail('lake-1');
+    const historySql = dataSource.query.mock.calls[1][0] as string;
+
+    expect(historySql).toContain('FROM hazard_scores');
+    expect(historySql).toContain('NOT EXISTS');
+    expect(historySql).toContain('"computedAt" AS observed_at');
+    expect(detail.history).toEqual([historyRow]);
   });
 
   it('caps observation pageSize at 500 and orders newest first', async () => {
