@@ -109,8 +109,11 @@ See [.env.example](.env.example).
 ## More documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the system is put together and why.
-- [Hazard methodology](https://github.com/uExel/CryoHealth-geo/blob/main/docs/HAZARD_METHODOLOGY.md):
-  how the hazard score and tier are computed (in CryoHealth-geo, the service that computes it).
+- [Hazard methodology](docs/HAZARD_METHODOLOGY.md): how the hazard score and tier
+  are computed (copied here for reproducibility; CryoHealth-geo's copy is the
+  canonical source for the scoring pipeline).
+- [Demo walkthrough script](docs/demo/DEMO_WALKTHROUGH.md): the 3-minute demo script
+  for issue #3. The video file itself still needs to be recorded by a person.
 - Related repositories: [cryohealth](https://github.com/uExel/cryohealth) (web dashboard),
   [cryohealth-app](https://github.com/uExel/cryohealth-app) (CHW mobile app),
   [CryoHealth-geo](https://github.com/uExel/CryoHealth-geo) (satellite and hazard pipeline).

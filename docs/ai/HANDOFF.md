@@ -1,45 +1,37 @@
-# HANDOFF — CryoHealth-api — 2026-11-30
-Session: lake-detail-history-fallback  Model: big-pickle  Branch: fix/lake-detail-history-fallback  Goal: resolve the remaining gap in uExel/cryohealth#1  Task: make public lake detail return real score history
+# HANDOFF — CryoHealth-api — 2026-12-01
+Session: issue-3-reproducibility-demo  Model: big-pickle  Branch: fix/issue-3-reproducibility-demo  Goal: CryoHealth-api#3 reproducibility and demo package  Task: close the doc gaps for issue #3 without claiming the demo video is recorded
 
 ## State
-`main` is at 822db90. PR #49 is open on this branch; its `test` check passed and its `handoff-fresh` check failed because this file was not updated — this handoff is the fix. PR #31 remains deliberately held (see "Not done"). No PR was merged.
+`main` is at bff5596. Issue #3 is still OPEN. PR #31 is still open/dirty and held; I did not touch it. This branch adds reproducibility docs for issue #3 but does not merge anything.
 
 ## Done this session
-- `GET /lakes/:id/detail` read history only from `lake_risk_scores`, which has 0 rows in the dev database, so the dashboard's chart was empty while `hazard_scores` held 43 real rows across 6 lakes. History now prefers `lake_risk_scores` and falls back to `hazard_scores` for the same lake (oldest-first, max 120 points) via `NOT EXISTS`. Fallback rows carry `confidence: null` instead of a fabricated value.
-- Added a regression test for the fallback and an assertion that the existing `lake_risk_scores` path is still preferred.
-- Verified the fallback SQL against the dev database: 8 history rows for a sample lake.
-- Targeted tests 25/25; full suite 241/241 (22 suites). `npx tsc --noEmit` clean. ESLint on the two changed source files: 0 errors (66 pre-existing `any` warnings).
-- Updated this handoff so `uexel-handoff-check` can pass on the branch.
+- Checked issue #3 against the current repo. Most checklist items already existed on `main`: `docker compose --profile full up --build` demo stack in `docker-compose.yml`, README run/check/login instructions, seeded reviewer login in `scripts/seed-users.ts`, and `ARCHITECTURE.md`.
+- Copied `HAZARD_METHODOLOGY.md` into this repo at `docs/HAZARD_METHODOLOGY.md` from the CryoHealth-geo canonical copy, with a short source note at the top. README now links to the in-repo copy so a reviewer does not need to follow a cross-repo link.
+- Added `docs/demo/DEMO_WALKTHROUGH.md` with a 3-minute demo script covering health/lakes, reviewer login, and the observation -> tier -> alert -> CHW app vertical slice. I did **not** record a video; a person still needs to record it.
+- Ran `npm test -- --runInBand`: 22 suites, 241 tests passed. No Docker was started locally.
 
 ## Not done / deferred
-- PR #49 is open, not merged. Independent live verification after merge/deploy is pending; uExel/cryohealth#1 stays open until then.
-- **#31 is held, not merged.** It makes `SMTP_HOST` and `SMTP_FROM` required when `NODE_ENV=production`, and every merge to `main` auto-deploys, so the API would not boot unless the server `.env` has them. It also narrows lake-alert push to devices linked to a CHW or facility admin, so guest devices stop getting alerts they get today. Both need a human decision first.
-- **Production lake seed:** the live API has 6 lakes because no deploy step seeds the 25 inventory lakes from #34 (`deploy.yml` runs `deploy.sh api` and `scripts/seed-glaciers.ts`, never `scripts/seed-lakes.ts`). Production needs `npm run seed:lakes && npm run verify:lakes` run once by a human; re-running resets admin edits to the six named lakes. The owner decided not to add it to `deploy.yml`.
-- **Server env for push (#27):** `/opt/cryohealth/.env` needs `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`; production refuses to boot without them. Still unconfirmed.
-- **#23 rollout:** the `glaciers.source_url` column only exists after `npm run migration:run`, so glacier endpoints error until then. Then `npm run seed:glaciers && npm run verify:glaciers`. Check for duplicate non-null `rgi_id` first.
-- Every merge to `main` auto-deploys: do not merge without the owner's go-ahead.
-- The local Postgres service on :5432 cannot create databases while the C: drive is full; verify against a throwaway cluster on E:.
+- Issue #3 is **not fully resolved**: the 3-minute demo video still needs a human to record it on a clean machine. The walkthrough script is there, but the video artifact is missing.
+- I did not run `docker compose --profile full up` because local Docker would hang the machine (no disk space). The compose/README/seed setup was checked by reading files and existing merged PR #30 evidence, not by a fresh local Docker run.
+- PR #31 remains open, DIRTY, and intentionally held; it has its own operational blockers described in its PR body.
 
 ## Next action
-Confirm #49's checks are green, then let the owner merge it. After deploy, verify `GET /lakes/<id>/detail` returns a non-empty `history` and close uExel/cryohealth#1.
+Open a PR for this branch, get it reviewed, and if accepted merge it through the normal pstack shipping flow. After merge, a human should record the 3-minute demo video from `docs/demo/DEMO_WALKTHROUGH.md`; only then should issue #3 be closed.
 
 ## Open questions for a human
-- The `uexel-handoff-check` workflow fails any PR that does not change `docs/ai/HANDOFF.md`, so parallel PRs all rewrite this one file and the second to merge conflicts here. Should it also accept a new file under `docs/ai/sessions/`? The workflow is copied in from uExel/cryo-harness, so the fix belongs there. — blocking: no
+- Should issue #3 stay open until the actual 3-minute demo video file/link exists, even if the README/docs/walkthrough script are in the repo? I recommend yes.
 
 ## Failed approaches (do not retry)
-- `npm run lint` runs with `--fix` and rewrites files; run `npx eslint <files>` on the files you changed instead.
-- Git Bash turns `git show origin/main:path` into a Windows path list; set `MSYS_NO_PATHCONV=1` for that, but not for `git worktree add`, which then creates the worktree under a wrong `E:\e\...` path.
-- A union type on a TypeORM column (`phone?: string | null`) with no explicit `type` makes reflect-metadata report `Object`, which TypeORM rejects. Set `type` explicitly.
-- `CREATE DATABASE` on the Windows Postgres service on :5432 while C: is full fails with "No space left on device". Use a throwaway cluster on E: (separate port, trust auth).
+- Do not claim the "3-minute demo video" acceptance criterion is done just because a walkthrough script exists.
 
 ## Loops run
 - none
 
 ## Files touched
-src/lakes/lakes.service.ts, src/lakes/lakes.service.spec.ts, docs/ai/HANDOFF.md
+README.md, docs/HAZARD_METHODOLOGY.md, docs/demo/DEMO_WALKTHROUGH.md, docs/ai/HANDOFF.md, docs/ai/sessions/2026-12-01-issue-3-reproducibility-demo-handoff.md
 
 ## Verification status
-tests: 241/241 (22 suites)  tsc: clean  lint: eslint on changed files shows 0 errors (66 pre-existing warnings)  review: none  qa: fallback SQL 8 rows against dev DB; production check pending
+tests: 241/241 (22 suites)  tsc: not rerun (docs-only)  lint: not rerun (docs-only)  review: none  qa: no Docker run locally; file/link checks only
 
 ## Resume with
-/uexel:orient   (then: gh pr view 49 --repo uExel/CryoHealth-api)
+/uexel:orient   (then: gh issue view 3 --repo uExel/CryoHealth-api)
