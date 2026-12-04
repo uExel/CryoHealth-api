@@ -13,13 +13,22 @@ import {
   UseGuards,
   BadRequestException,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Public } from '../common/decorators/public.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { LakesService } from './lakes.service';
 import type { Request } from 'express';
 
-/** Open Data API: read-only, no auth — safety information is never gated (PRD R1). */
+/**
+ * Open Data API: read-only, no auth — safety information is never gated (PRD R1).
+ * Exceptions: `GET /lakes-admin` and the `/admin/*` routes need a JWT.
+ */
 @ApiTags('lakes')
 @Controller()
 export class LakesController {
@@ -46,10 +55,11 @@ export class LakesController {
     return this.lakes.listHotLakes();
   }
 
-  @Public()
   @Get('lakes-admin')
-  @ApiOperation({ summary: 'Admin-shaped lake list (public, no auth)' })
-  listLakesAdminPublic() {
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin-shaped lake list (auth required, any role)' })
+  listLakesAdmin() {
     return this.lakes.listAdmin();
   }
 
@@ -65,6 +75,25 @@ export class LakesController {
   @ApiOperation({ summary: 'Lake detail with history, alerts, glaciers' })
   lakeDetail(@Param('id', ParseUUIDPipe) id: string) {
     return this.lakes.lakeDetail(id);
+  }
+
+  @Public()
+  @Get('observations')
+  @ApiOperation({
+    summary:
+      'Open Data: lake area observations across all lakes (paginated, newest first)',
+  })
+  @ApiQuery({
+    name: 'lakeId',
+    required: false,
+    description: 'Only observations for this lake',
+  })
+  allObservations(
+    @Query('lakeId', new ParseUUIDPipe({ optional: true })) lakeId?: string,
+    @Query('page', new ParseIntPipe({ optional: true })) page?: number,
+    @Query('pageSize', new ParseIntPipe({ optional: true })) pageSize?: number,
+  ) {
+    return this.lakes.listAllObservations(lakeId, page, pageSize);
   }
 
   @Public()
@@ -105,6 +134,7 @@ export class LakesController {
   }
 
   @Post('admin/lakes')
+  @Roles('cryohealth_admin')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Admin: Create lake' })
@@ -116,6 +146,7 @@ export class LakesController {
   }
 
   @Put('admin/lakes/:id')
+  @Roles('cryohealth_admin')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Admin: Update lake' })
@@ -128,6 +159,7 @@ export class LakesController {
   }
 
   @Delete('admin/lakes/:id')
+  @Roles('cryohealth_admin')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Admin: Delete lake' })

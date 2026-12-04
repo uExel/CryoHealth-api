@@ -24,15 +24,17 @@ export class ChwProfile {
   @Column({ name: 'full_name' })
   fullName: string;
 
-  @Column({ name: 'district_id', nullable: true })
-  districtId?: string;
+  @Column({ name: 'district_id', type: String, nullable: true })
+  districtId?: string | null;
 
   @ManyToOne(() => District, { nullable: true, eager: false })
   @JoinColumn({ name: 'district_id' })
   district?: District;
 
-  @Column({ nullable: true })
-  phone?: string;
+  // `type: String` keeps the column type TypeORM inferred before `| null` was added
+  // (a union hides it from reflect-metadata).
+  @Column({ type: String, nullable: true })
+  phone?: string | null;
 
   @Column()
   language: string;
