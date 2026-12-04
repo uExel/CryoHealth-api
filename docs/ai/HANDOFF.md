@@ -28,10 +28,10 @@ Open a PR for this branch, get it reviewed, and if accepted merge it through the
 - none
 
 ## Files touched
-README.md, docs/HAZARD_METHODOLOGY.md, docs/demo/DEMO_WALKTHROUGH.md, docs/ai/HANDOFF.md, docs/ai/sessions/2026-12-01-issue-3-reproducibility-demo-handoff.md
+docs/ai/HANDOFF.md, docs/ai/sessions/2026-10-16-push-notifications-handoff.md, and one `docs/ai/sessions/*-handoff.md` per PR (named in the table above), plus `package.json` on #23 (script lines only). The only other non-doc change is #22's `src/lakes/lakes.service.spec.ts`, where a test moved position; no production code changed.
 
 ## Verification status
-tests: 241/241 (22 suites)  tsc: not rerun (docs-only)  lint: not rerun (docs-only)  review: none  qa: no Docker run locally; file/link checks only
+tests: #21 55/55, #22 56/56, #23 97/97, #24 64/64, #25 62/62, #26 68/68 (each with `main` merged in); all six combined 127  tsc: clean on all six and combined  lint: not run on this change (docs only)  review: none  qa: n/a — no production code changed
 
 ## Resume with
-/uexel:orient   (then: gh issue view 3 --repo uExel/CryoHealth-api)
+/uexel:orient   (then: gh pr list --repo uExel/CryoHealth-api --state open)
