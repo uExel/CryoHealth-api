@@ -2,9 +2,11 @@
 
 ## Status
 
-Android FCM and SMTP email use durable per-recipient outboxes. SMTP settings are
-required in production, and alert emails are queued for active, mapped CHWs with an
-email address. The geo hazard model still has no forecast source; automatic impact
+Android FCM and SMTP email use durable per-recipient outboxes. Alert emails are
+queued for active, mapped CHWs with an email address. SMTP is optional: the API boots
+without it and `/health` reports the configuration state. `SMTP_REQUIRED=true` opts
+into strict boot-time validation where a deployment must not ship without a relay.
+The geo hazard model still has no forecast source; automatic impact
 windows are populated only when the geo caller supplies source-backed values.
 iOS/APNs delivery is not configured.
 
@@ -47,10 +49,19 @@ native FCM tokens, and the backend uses the Firebase Admin SDK.
 
 - Run the TypeORM migration before deploying the API and set the three `FIREBASE_*`
   variables in the production `.env`; production refuses to boot without them.
-- Set `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, and `SMTP_SECURE` for production; if the
-  relay authenticates, set both `SMTP_USER` and `SMTP_PASSWORD`. Add actual CHW email
-  addresses through the admin user screen. Missing CHW addresses are logged and those
-  recipients are not queued.
+- Alert email is optional. Set `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, and
+  `SMTP_SECURE` to enable it; if the relay authenticates, set both `SMTP_USER` and
+  `SMTP_PASSWORD`. With `SMTP_REQUIRED=false` (default), a missing or malformed SMTP
+  setting only disables email: the API still boots, `/health` shows
+  `"email":{"status":"disabled","reasons":[...]}`, and a warning names the variables.
+  `SMTP_REQUIRED=true` makes the same problems a boot failure, for environments that
+  must not deploy without working email. Add actual CHW email addresses through the
+  admin user screen. Missing CHW addresses are logged and those recipients are not
+  queued.
+- Pending email deliveries older than `EMAIL_MAX_PENDING_AGE_HOURS` (default 24) are
+  marked `failed` before each claim, so repairing SMTP after a long outage does not
+  send stale hazard warnings. Expiry updates `alert_email_deliveries` only; alerts,
+  push deliveries, and other channels are never modified.
 - Provide the Android Firebase config file to local and EAS builds; the package name
   must match `com.uexel.cryohealth`.
 - Run the push-device user-link migration and deploy the matching app registration

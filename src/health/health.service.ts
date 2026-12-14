@@ -1,6 +1,7 @@
 import { Injectable, BadGatewayException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
+import { resolveEmailConfig } from '../config/email-config';
 
 export type Probe<T> =
   { reachable: true; data: T } | { reachable: false; error: string };
@@ -20,7 +21,28 @@ export class HealthService {
     } catch {
       /* stays down */
     }
-    return { status: database === 'up' ? 'ok' : 'degraded', database };
+
+    // "configured" means the SMTP settings are complete and well formed. It is
+    // deliberately not called "up": /health does not open an SMTP connection, so
+    // it must not imply the mail server is reachable. Email status never feeds
+    // `status`, or a missing relay would make load balancers kill a healthy API.
+    const email = resolveEmailConfig({
+      host: this.config.get<string>('email.host'),
+      port: this.config.get<string>('email.port'),
+      secure: this.config.get<string>('email.secure'),
+      user: this.config.get<string>('email.user'),
+      password: this.config.get<string>('email.password'),
+      from: this.config.get<string>('email.from'),
+    });
+
+    return {
+      status: database === 'up' ? 'ok' : 'degraded',
+      database,
+      email: {
+        status: email.configured ? 'configured' : 'disabled',
+        reasons: email.reasons,
+      },
+    };
   }
 
   private async probe<T>(fn: () => Promise<T>): Promise<Probe<T>> {

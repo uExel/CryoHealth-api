@@ -29,25 +29,45 @@ export const validationSchema = Joi.object({
     then: Joi.required(),
     otherwise: Joi.optional(),
   }),
-  SMTP_HOST: Joi.string().min(1).empty('').when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
+  // Alert email is optional. Production must boot without SMTP; set
+  // SMTP_REQUIRED=true only where a missing relay should fail the deployment.
+  // When false, all SMTP_* keys stay loosely typed so a typo cannot crash the
+  // API — resolveEmailConfig() reports it and the worker disables email.
+  SMTP_REQUIRED: Joi.boolean()
+    .truthy('true', '1')
+    .falsy('false', '0')
+    .empty('')
+    .default(false),
+  SMTP_HOST: Joi.when('SMTP_REQUIRED', {
+    is: true,
+    then: Joi.string().min(1).required(),
+    otherwise: Joi.string().empty('').optional(),
   }),
-  SMTP_PORT: Joi.number().integer().min(1).max(65535).default(587),
-  SMTP_SECURE: Joi.boolean().default(false),
-  SMTP_USER: Joi.string().min(1).empty(''),
-  SMTP_PASSWORD: Joi.string().min(1).empty(''),
-  SMTP_FROM: Joi.string().email().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
+  SMTP_PORT: Joi.when('SMTP_REQUIRED', {
+    is: true,
+    then: Joi.number().integer().min(1).max(65535).empty('').default(587),
+    otherwise: Joi.string().empty('').optional(),
+  }),
+  SMTP_SECURE: Joi.when('SMTP_REQUIRED', {
+    is: true,
+    then: Joi.boolean().empty('').default(false),
+    otherwise: Joi.string().empty('').optional(),
+  }),
+  SMTP_USER: Joi.string().empty(''),
+  SMTP_PASSWORD: Joi.string().empty(''),
+  SMTP_FROM: Joi.when('SMTP_REQUIRED', {
+    is: true,
+    then: Joi.string().empty('').email().required(),
+    otherwise: Joi.string().empty('').optional(),
   }),
   EMAIL_BATCH_SIZE: Joi.number().integer().min(1).max(500).default(50),
   EMAIL_MAX_ATTEMPTS: Joi.number().integer().min(1).default(8),
   EMAIL_RETRY_BASE_MS: Joi.number().integer().min(1000).default(30000),
   EMAIL_RETRY_MAX_MS: Joi.number().integer().min(1000).default(21600000),
   EMAIL_POLL_INTERVAL_MS: Joi.number().integer().min(1000).default(10000),
+  // Stale alert emails are failed (never deleted) so a later SMTP repair cannot
+  // deliver days-old hazard warnings. This only touches email delivery rows.
+  EMAIL_MAX_PENDING_AGE_HOURS: Joi.number().integer().min(1).default(24),
   PUSH_BATCH_SIZE: Joi.number().integer().min(1).max(500).default(500),
   PUSH_MAX_ATTEMPTS: Joi.number().integer().min(1).default(8),
   PUSH_RETRY_BASE_MS: Joi.number().integer().min(1000).default(30000),
@@ -59,4 +79,22 @@ export const validationSchema = Joi.object({
   DB_USER: Joi.string().default('cryohealth'),
   DB_PASSWORD: Joi.string().default('cryohealth-dev'),
   DB_NAME: Joi.string().default('cryohealth'),
-}).and('SMTP_USER', 'SMTP_PASSWORD');
+})
+  .custom((value, helpers) => {
+    // Strict mode only: in optional mode an incomplete credential pair is a
+    // reason to disable email, not a reason to refuse to start. The runtime
+    // resolver (email-config.ts) handles the optional case.
+    if (!value.SMTP_REQUIRED) return value;
+    const hasUser =
+      typeof value.SMTP_USER === 'string' && value.SMTP_USER.length > 0;
+    const hasPassword =
+      typeof value.SMTP_PASSWORD === 'string' && value.SMTP_PASSWORD.length > 0;
+    if (hasUser !== hasPassword) {
+      return helpers.error('smtp.credentials');
+    }
+    return value;
+  })
+  .messages({
+    'smtp.credentials':
+      '"SMTP_USER" and "SMTP_PASSWORD" must be provided together',
+  });
