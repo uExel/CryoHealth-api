@@ -28,6 +28,7 @@ export class AlertEmailWorker implements OnModuleInit, OnModuleDestroy {
   private readonly retryBaseMs: number;
   private readonly retryMaxMs: number;
   private readonly pollIntervalMs: number;
+  private readonly maxPendingAgeHours: number;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -39,16 +40,24 @@ export class AlertEmailWorker implements OnModuleInit, OnModuleDestroy {
     this.retryBaseMs = config.get<number>('email.retryBaseMs') ?? 30_000;
     this.retryMaxMs = config.get<number>('email.retryMaxMs') ?? 21_600_000;
     this.pollIntervalMs = config.get<number>('email.pollIntervalMs') ?? 10_000;
+    this.maxPendingAgeHours =
+      config.get<number>('email.maxPendingAgeHours') ?? 24;
   }
 
   onModuleInit(): void {
-    if (!this.email.isConfigured()) {
-      this.logger.error(
-        'EMAIL DELIVERY DISABLED — SMTP_HOST and SMTP_FROM must be configured; queued alert emails will remain pending.',
+    const status = this.email.getStatus();
+    if (!status.configured) {
+      // Optional channel: log the exact variable names (never values) and keep
+      // the API serving. Pending rows are untouched and drain after a restart
+      // with valid SMTP. Alerts and push are not affected.
+      this.logger.warn(
+        `EMAIL DELIVERY DISABLED — ${status.reasons.join('; ')}. ` +
+          'Queued alert emails will remain pending while alerts and push continue normally.',
       );
       return;
     }
 
+    this.logger.log('Email delivery configured — SMTP alert email is enabled.');
     this.timer = setInterval(() => void this.tick(), this.pollIntervalMs);
     void this.tick();
   }
@@ -62,6 +71,7 @@ export class AlertEmailWorker implements OnModuleInit, OnModuleDestroy {
     this.running = true;
     try {
       await this.recoverStaleClaims();
+      await this.expireOldDeliveries();
       const deliveries = await this.claimBatch();
       for (const delivery of deliveries) {
         await this.sendOne(delivery);
@@ -95,6 +105,32 @@ export class AlertEmailWorker implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /** Fail (never delete) pending emails that are older than the configured
+   *  window. This bounds alert_email_deliveries only: alerts, push deliveries
+   *  and every other table are untouched. Without it, repairing SMTP after an
+   *  outage would deliver days-old hazard warnings. */
+  private async expireOldDeliveries(): Promise<void> {
+    const result = (await this.dataSource.query(
+      `UPDATE "alert_email_deliveries"
+       SET "status" = 'failed',
+           "last_error" = 'Expired before delivery: queued longer than the maximum allowed age',
+           "updated_at" = NOW()
+       WHERE "status" = 'pending'
+         AND "created_at" < NOW() - ($1 * INTERVAL '1 hour')
+       RETURNING "id"`,
+      [this.maxPendingAgeHours],
+    )) as unknown;
+
+    const rows =
+      Array.isArray(result) && Array.isArray(result[0]) ? result[0] : result;
+    const expired = Array.isArray(rows) ? rows.length : 0;
+    if (expired > 0) {
+      this.logger.warn(
+        `Expired ${expired} queued alert email(s) older than ${this.maxPendingAgeHours}h; alerts and push deliveries were not changed.`,
+      );
+    }
+  }
+
   private async claimBatch(): Promise<ClaimedEmail[]> {
     const result = (await this.dataSource.query(
       `WITH candidates AS (
@@ -103,6 +139,7 @@ export class AlertEmailWorker implements OnModuleInit, OnModuleDestroy {
          WHERE "status" = 'pending'
            AND "attempt_count" < $1
            AND "next_attempt_at" <= NOW()
+           AND "created_at" >= NOW() - ($3 * INTERVAL '1 hour')
          ORDER BY "created_at"
          LIMIT $2
          FOR UPDATE SKIP LOCKED
@@ -115,7 +152,7 @@ export class AlertEmailWorker implements OnModuleInit, OnModuleDestroy {
        WHERE delivery."id" = candidates."id"
        RETURNING delivery."id", delivery."email", delivery."subject",
          delivery."body", delivery."attempt_count"`,
-      [this.maxAttempts, this.batchSize],
+      [this.maxAttempts, this.batchSize, this.maxPendingAgeHours],
     )) as unknown;
     return (
       Array.isArray(result) && Array.isArray(result[0]) ? result[0] : result
