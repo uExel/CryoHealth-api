@@ -1,41 +1,36 @@
-# HANDOFF — CryoHealth-api — 2026-12-15
-Session: smtp-optional-502-fix  Model: claude-sonnet-5-5  Branch: fix/smtp-optional-email-health  Goal: restore api.cryohealth.io  Task: stop missing SMTP settings from crashing the API at boot
+# HANDOFF — CryoHealth-api — 2026-12-18
+Session: lake-last-observed  Model: claude-opus-5-5  Branch: fix/lake-last-observed  Goal: show real data freshness on cryohealth.io/lakes  Task: lake detail reports when geo last scored and observed a lake; history chart shows the newest points
 
 ## State
-`main` is at 30f602d (#31, deduplicated push and email tier alerts). **Production is down:** `api.cryohealth.io` returns 502 on every route (`/health`, `/lakes`, `/kpis`, `/alerts` checked 2026-12-15), so cryohealth.io shows no data. This branch carries the fix (commit 76f784f). It is not merged and not deployed; a human approves both.
+`main` is at 9c303fa (#51, SMTP optional) and production is up. The geo pipeline works: a manual `POST /admin/health/run` and `/admin/health/run-hazard` on 2026-12-18 scored all 6 lakes at 10:04 UTC (newest scene 2026-12-15), confirmed from the public `GET /lakes` (`currentScore.computedAt`, `currentArea.capturedAt`). cryohealth.io still showed "updated 2026-09-27" because it displays `Lake.updatedAt`, which only moves on a tier change or an admin edit. This branch is the API half of that fix; the dashboard half is cryohealth branch `fix/lake-last-observed`. Not merged, not deployed.
 
 ## Done this session
-- **Root cause found.** #31 made `SMTP_HOST` and `SMTP_FROM` required when `NODE_ENV=production` in `src/config/validation.schema.ts`. The Dockerfile sets `NODE_ENV=production` and `ConfigModule.forRoot({ validationSchema })` validates at boot, so a server without those variables exits on startup and the container crash-loops; Cloudflare has no origin and answers 502.
-- **Evidence.** Deploy run 47314301816 (2026-12-04 10:16 UTC, 30f602d): the image built and `deploy.sh api` succeeded, then the next step failed with "Container ... is restarting". The previous deploy (bff5596, 2026-11-30 11:09 UTC) was the last good one. Validating a production-like env with no SMTP variables: bff5596 boots, 30f602d fails with `"SMTP_HOST" is required`, 76f784f boots.
-- **Fix (76f784f).** SMTP is optional unless `SMTP_REQUIRED=true`. `resolveEmailConfig()` (`src/config/email-config.ts`) turns bad or missing SMTP settings into reason strings that name variables, never values. The email worker logs a warning and stays off when SMTP is unusable; alerts and push are unaffected. `GET /health` reports `email: configured | disabled` and never changes the top-level `status`. Queued emails older than `EMAIL_MAX_PENDING_AGE_HOURS` (default 24) are marked `failed`, never deleted, so a later SMTP repair cannot send stale hazard warnings.
-- Opened PR #51 for this branch into `main`.
+- `lakeDetail` (`GET /lakes/:id/detail`) adds `last_scored_at` (newest `hazard_scores.computedAt`) and `last_observed_at` (newest `observations.capturedAt`) to the lake row. `GET /lakes` already carried the same values in `currentScore` / `currentArea`, so it is unchanged.
+- Bug fix: the detail history query took `ORDER BY observed_at ASC LIMIT 120`, i.e. the **oldest** 120 points, so once a lake passed 120 scores the chart froze (live: last point 2026-12-17, missing the 12-18 run). It now takes the newest 120 and re-sorts them ascending.
+- Two specs in `src/lakes/lakes.service.spec.ts` for both.
 
 ## Not done / deferred
-- **Not merged, not deployed.** After a human merges #51 the deploy workflow ships it. Then check `GET /health` returns `status: ok` and read `email.status`.
-- **The server was not inspected.** The real `/opt/cryohealth/.env`, container logs, `deploy.sh`, `docker-compose.prod.yml` and the tunnel config were unavailable, so the missing SMTP variables on the host are inferred from the deploy log and the config diff, not observed.
-- **Full test suite not run under Node.** This machine has no Node; Jest ran under Bun, where 4 suites cannot load (`@nestjs/platform-express` loader, a Bun/bcrypt stream incompatibility). They are in code this change does not touch, and `email-boot.spec.ts` passes under `bun test`. CI on Node is the authority.
-- The two migrations from #31 (`LinkPushDevicesToUsers`, `AddAlertEmailDeliveries`) were not checked on the server. If deploys run migrations, confirm they applied.
-- To turn email on later, set `SMTP_HOST` and `SMTP_FROM` (and `SMTP_USER` with `SMTP_PASSWORD` if the relay needs auth) in the server `.env`.
+- The new SQL was not run against a database (no local Postgres in this session); only the unit specs check it. After deploy, `GET /lakes/<id>/detail` should show non-null `last_scored_at` and a history whose last point matches the newest hazard score.
+- `GET /hot-lakes` and `GET /admin/lakes` still report `"updatedAt" AS last_updated`, so the dashboard hot-lakes card and the admin lakes list keep the misleading date. Same fix pattern applies.
+- Open PR #50 also rewrites this file; whichever merges second resolves the conflict by keeping both states.
 
 ## Next action
-Review and merge #51, then watch the deploy and `GET /health`. Open PR #50 (docs for issue #3) also rewrites this file, so whichever of #50 and #51 merges second will conflict on `docs/ai/HANDOFF.md`; resolve by keeping both states in the text.
+Merge this PR and let it deploy **before** the cryohealth PR, so the detail page has `last_scored_at` to read. Then check `GET /lakes/<id>/detail` as above.
 
 ## Open questions for a human
-- Should `uexel-handoff-check` accept a new file under `docs/ai/sessions/` instead of requiring `HANDOFF.md` itself? Every parallel PR rewrites this one single-state file, which is what makes #50 and #51 conflict. The workflow comes from `bin/uexel-onboard` in uExel/cryo-harness. — blocking: no
-- Should CI boot the app with `NODE_ENV=production` and a realistic env, so a required-variable change like this fails a check instead of a deploy? — blocking: no
+- Should `last_updated` in `/hot-lakes` and `/admin/lakes` also mean "last scored"? — blocking: no
 
 ## Failed approaches (do not retry)
 - `npm run lint` runs with `--fix` and rewrites files; run `eslint <files>` without `--fix` on the files you changed.
-- Do not trust the deploy workflow's final status alone: the failing step is the last one, after the new container has already replaced the old one.
 
 ## Loops run
 - none
 
 ## Files touched
-docs/ai/HANDOFF.md in this commit. The fix itself (76f784f) touched `.env.example`, `src/config/{configuration,email-config,validation.schema}.ts` with specs, `src/alerts/notifications/{smtp-email.service,alert-email.worker}.ts` with specs, `email-boot.spec.ts`, `src/health/health.service.ts` with spec, and `docs/ai/decisions/0003-notification-channels-are-stubbed.md`.
+src/lakes/lakes.service.ts, src/lakes/lakes.service.spec.ts, docs/ai/HANDOFF.md
 
 ## Verification status
-tests: config, notifications and health suites 47 passed (Jest on Bun); `email-boot.spec.ts` 5 passed (`bun test`); full suite 26 of 30 suites pass under Jest on Bun, the other 4 cannot load on Bun  tsc: clean (`tsc --noEmit`)  lint: 0 errors, 26 warnings on changed folders (`eslint` without `--fix`)  review: none  qa: boot logic reproduced against the validation schema only; no live check, production is still down
+tests: `npx jest src/lakes` 5 suites, 72 passed  tsc: only error is a missing `nodemailer` module in the borrowed local node_modules, unrelated  lint: 0 errors on changed files  review: none  qa: SQL not run against a database
 
 ## Resume with
-/uexel:orient   (then: gh pr view 51 --repo uExel/CryoHealth-api)
+/uexel:orient   (then: gh pr list --head fix/lake-last-observed)
