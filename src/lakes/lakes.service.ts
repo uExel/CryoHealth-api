@@ -502,15 +502,20 @@ export class LakesService {
 
   async lakeDetail(id: string) {
     const lakeRows = await this.dataSource.query(
-      `SELECT l.*, ${latestScoreSql('l')} AS current_risk_score, ${knownPopulationSql('l')} AS downstream_population, ST_Y(l.geom::geometry) AS lat, ST_X(l.geom::geometry) AS lng, upper(l."currentTier"::text) AS current_tier, l."elevationM" AS elevation_m, d.name AS district_name FROM lakes l LEFT JOIN districts d ON d.id = l.district_id WHERE l.id = $1 LIMIT 1`,
+      // last_scored_at / last_observed_at: when geo last scored or observed this lake.
+      // "updatedAt" only moves when the lake row itself changes (a tier change or an
+      // admin edit), so it reads as months old even while geo runs daily.
+      `SELECT l.*, ${latestScoreSql('l')} AS current_risk_score, ${knownPopulationSql('l')} AS downstream_population, ST_Y(l.geom::geometry) AS lat, ST_X(l.geom::geometry) AS lng, upper(l."currentTier"::text) AS current_tier, l."elevationM" AS elevation_m, d.name AS district_name, (SELECT max(hs."computedAt") FROM hazard_scores hs WHERE hs."lakeId" = l.id) AS last_scored_at, (SELECT max(o."capturedAt") FROM observations o WHERE o."lakeId" = l.id) AS last_observed_at FROM lakes l LEFT JOIN districts d ON d.id = l.district_id WHERE l.id = $1 LIMIT 1`,
       [id],
     );
     // Prefer the risk-score observation table. It is currently empty in deployed
     // environments while the pipeline writes to hazard_scores, so fall back to
     // those computed scores rather than returning an empty chart. Confidence is
     // deliberately null for the fallback — hazard_scores has no confidence column.
+    // The newest 120 points, returned oldest-first for the chart. Taking the first 120
+    // in ascending order instead froze the chart once a lake passed 120 scores.
     const history = await this.dataSource.query(
-      `SELECT score, tier, confidence, observed_at FROM (
+      `SELECT * FROM (SELECT score, tier, confidence, observed_at FROM (
         SELECT score, upper(tier) AS tier, confidence, observed_at
         FROM lake_risk_scores WHERE lake_id = $1
         UNION ALL
@@ -519,7 +524,8 @@ export class LakesService {
         WHERE "lakeId" = $1
           AND NOT EXISTS (SELECT 1 FROM lake_risk_scores WHERE lake_id = $1)
       ) h
-      ORDER BY observed_at ASC LIMIT 120`,
+      ORDER BY observed_at DESC LIMIT 120) newest
+      ORDER BY observed_at ASC`,
       [id],
     );
     const alerts = await this.dataSource.query(

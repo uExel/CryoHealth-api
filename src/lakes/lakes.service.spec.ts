@@ -109,6 +109,42 @@ describe('LakesService', () => {
     expect(detail.history).toEqual([historyRow]);
   });
 
+  it('lake detail reports when geo last scored and observed the lake, not just updatedAt', async () => {
+    dataSource.query
+      .mockResolvedValueOnce([{ id: 'lake-1' }]) // lake
+      .mockResolvedValueOnce([]) // history
+      .mockResolvedValueOnce([]) // alerts
+      .mockResolvedValueOnce([]); // glaciers
+
+    await service.lakeDetail('lake-1');
+    const lakeSql = dataSource.query.mock.calls[0][0] as string;
+
+    expect(lakeSql).toMatch(
+      /max\(hs\."computedAt"\) FROM hazard_scores .* AS last_scored_at/,
+    );
+    expect(lakeSql).toMatch(
+      /max\(o\."capturedAt"\) FROM observations .* AS last_observed_at/,
+    );
+  });
+
+  it('lake detail history keeps the newest 120 points, oldest-first for the chart', async () => {
+    dataSource.query
+      .mockResolvedValueOnce([{ id: 'lake-1' }]) // lake
+      .mockResolvedValueOnce([]) // history
+      .mockResolvedValueOnce([]) // alerts
+      .mockResolvedValueOnce([]); // glaciers
+
+    await service.lakeDetail('lake-1');
+    const historySql = (dataSource.query.mock.calls[1][0] as string).replace(
+      /\s+/g,
+      ' ',
+    );
+
+    // Limit applied to the newest rows first, then re-sorted ascending.
+    expect(historySql).toContain('ORDER BY observed_at DESC LIMIT 120) newest');
+    expect(historySql).toMatch(/newest ORDER BY observed_at ASC$/);
+  });
+
   it('caps observation pageSize at 500 and orders newest first', async () => {
     obsRepo.findAndCount.mockResolvedValue([[], 0]);
     await service.listObservations('lake-1', 1, 10_000);
