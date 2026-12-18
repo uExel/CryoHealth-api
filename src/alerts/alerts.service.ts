@@ -96,6 +96,7 @@ export class AlertsService {
         select: { name: true },
         order: { name: 'ASC' },
       });
+      const superseded = await this.clearActiveAlertsFor(manager, dto.lakeId);
       const { alert, deduped } = await this.insertAlert(manager, {
         lakeId: dto.lakeId,
         tier: dto.tier,
@@ -111,6 +112,7 @@ export class AlertsService {
           : `No facilities are mapped downstream of ${lake.name}.`,
       });
 
+      await this.auditSuperseded(manager, superseded, alert, null);
       if (!deduped) {
         await lakeRepo.update(lake.id, { currentTier: dto.tier });
         await this.pushQueue.enqueueAlert(manager, alert!.id);
@@ -124,6 +126,9 @@ export class AlertsService {
   async issueManual(dto: IssueAlertDto, actorId: string): Promise<Alert> {
     this.validateImpactWindow(dto.windowStart, dto.windowEnd);
     return this.dataSource.transaction(async (manager) => {
+      const superseded = dto.lakeId
+        ? await this.clearActiveAlertsFor(manager, dto.lakeId)
+        : [];
       const { alert, deduped, conflictWith } = await this.insertAlert(manager, {
         lakeId: dto.lakeId,
         tier: dto.tier,
@@ -139,10 +144,13 @@ export class AlertsService {
       });
 
       if (deduped) {
+        // Only reachable when a concurrent request issued an alert for this lake between
+        // the clear above and the insert; the transaction rolls back the clear.
         throw new ConflictException(
           `An active ${dto.tier} alert already exists for this lake (${conflictWith}). Use PATCH /alerts/${conflictWith} to override it.`,
         );
       }
+      await this.auditSuperseded(manager, superseded, alert, actorId);
 
       if (dto.lakeId) {
         await manager
@@ -353,6 +361,57 @@ export class AlertsService {
       await this.audit(manager, actorId, 'alert.delete', id, reason);
       return { ok: true };
     });
+  }
+
+  /**
+   * A lake shows only its newest alert. Before a new alert is inserted, every other
+   * active alert on the lake is cleared (not deleted, so acknowledgements and the audit
+   * trail keep pointing at them). Without this an old alert at the new tier stayed
+   * active, the (lake, tier) unique index deduped the new alert into it, and the lake's
+   * tier never moved back to a level it had been at before.
+   * Returns the ids it cleared so the caller can audit them once the new alert exists.
+   */
+  private async clearActiveAlertsFor(
+    manager: EntityManager,
+    lakeId: string,
+  ): Promise<string[]> {
+    const repo = manager.getRepository(Alert);
+    const active = await repo.find({
+      where: { lakeId, status: 'active' },
+      select: { id: true },
+    });
+    const ids = active.map((a) => a.id);
+    if (ids.length > 0) {
+      await repo.update(
+        { id: In(ids) },
+        { status: 'cleared', clearedAt: new Date() },
+      );
+    }
+    return ids;
+  }
+
+  /** One `alert.supersede` audit entry per cleared alert, naming its replacement.
+   *  actorId is null when the hazard pipeline caused it, not a person. */
+  private async auditSuperseded(
+    manager: EntityManager,
+    supersededIds: string[],
+    by: Alert | null,
+    actorId: string | null,
+  ) {
+    if (supersededIds.length === 0 || !by) return;
+    await manager.getRepository(AuditEntry).insert(
+      supersededIds.map(
+        (id) =>
+          ({
+            actorId: actorId ?? undefined,
+            action: 'alert.supersede',
+            entityType: 'Alert',
+            entityId: id,
+            reason: `Superseded by newer ${by.tier} alert ${by.id}`,
+            meta: { supersededBy: by.id, newTier: by.tier },
+          }) as Partial<AuditEntry>,
+      ),
+    );
   }
 
   /** ON CONFLICT DO NOTHING rather than catching the unique violation: a failed INSERT
