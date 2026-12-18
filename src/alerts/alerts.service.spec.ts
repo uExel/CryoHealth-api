@@ -130,14 +130,26 @@ describe('AlertsService', () => {
           .fn()
           .mockResolvedValue({ id: 'alert-1', tier: 'high' }),
         findOne: jest.fn().mockResolvedValue(null),
+        // the lake's currently active alerts, cleared before the new one is inserted
+        find: jest.fn().mockResolvedValue([]),
+        update: jest.fn(),
       };
+      const auditRepo = { insert: jest.fn() };
       managerRepos = {
         Lake: lakeRepo,
         Facility: facilityRepo,
         HazardScore: hazardRepo,
         Alert: alertRepo,
+        AuditEntry: auditRepo,
       };
-      return { lakeRepo, facilityRepo, hazardRepo, alertRepo, values };
+      return {
+        lakeRepo,
+        facilityRepo,
+        hazardRepo,
+        alertRepo,
+        auditRepo,
+        values,
+      };
     }
 
     it('does nothing but record the score when the tier has not changed', async () => {
@@ -181,6 +193,86 @@ describe('AlertsService', () => {
         expect.anything(),
         'alert-1',
       );
+    });
+
+    it("clears the lake's older active alerts and audits them as superseded", async () => {
+      // Shishper's real state: an old HIGH and a CRITICAL alert both still active.
+      const { lakeRepo, alertRepo, auditRepo } = mockRepos();
+      alertRepo.find.mockResolvedValue([
+        { id: 'old-high' },
+        { id: 'old-critical' },
+      ]);
+
+      const result = await service.recordHazardScore({
+        lakeId: 'lake-1',
+        runId: 'r1',
+        score: 0.53,
+        tier: 'high',
+        components: {},
+      });
+
+      /* eslint-disable @typescript-eslint/no-unsafe-assignment */
+      expect(alertRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { lakeId: 'lake-1', status: 'active' },
+        }),
+      );
+      expect(alertRepo.update).toHaveBeenCalledWith(
+        {
+          id: expect.objectContaining({
+            _type: 'in',
+            _value: ['old-high', 'old-critical'],
+          }),
+        },
+        { status: 'cleared', clearedAt: expect.any(Date) },
+      );
+      /* eslint-enable @typescript-eslint/no-unsafe-assignment */
+      // cleared before the insert, so the old HIGH alert can't swallow the new one
+      expect(alertRepo.update.mock.invocationCallOrder[0]).toBeLessThan(
+        alertRepo.createQueryBuilder.mock.invocationCallOrder[0],
+      );
+      expect(result).toMatchObject({
+        deduped: false,
+        alert: { id: 'alert-1' },
+      });
+      expect(lakeRepo.update).toHaveBeenCalledWith('lake-1', {
+        currentTier: 'high',
+      });
+      expect(auditRepo.insert).toHaveBeenCalledWith([
+        expect.objectContaining({
+          action: 'alert.supersede',
+          entityId: 'old-high',
+          actorId: undefined,
+          meta: { supersededBy: 'alert-1', newTier: 'high' },
+        }),
+        expect.objectContaining({ entityId: 'old-critical' }),
+      ]);
+    });
+
+    it('clears nothing and writes no audit when the lake had no active alert', async () => {
+      const { alertRepo, auditRepo } = mockRepos();
+      await service.recordHazardScore({
+        lakeId: 'lake-1',
+        runId: 'r1',
+        score: 0.9,
+        tier: 'high',
+        components: {},
+      });
+      expect(alertRepo.update).not.toHaveBeenCalled();
+      expect(auditRepo.insert).not.toHaveBeenCalled();
+    });
+
+    it('leaves older alerts alone when the tier has not changed', async () => {
+      const { alertRepo } = mockRepos();
+      await service.recordHazardScore({
+        lakeId: 'lake-1',
+        runId: 'r1',
+        score: 0.4,
+        tier: 'watch',
+        components: {},
+      });
+      expect(alertRepo.find).not.toHaveBeenCalled();
+      expect(alertRepo.update).not.toHaveBeenCalled();
     });
 
     it('reports when no downstream facilities are mapped', async () => {
@@ -252,6 +344,8 @@ describe('AlertsService', () => {
           execute: jest.fn().mockResolvedValue({ identifiers: [undefined] }),
         }),
         findOne: jest.fn().mockResolvedValue({ id: 'existing-alert' }),
+        find: jest.fn().mockResolvedValue([]),
+        update: jest.fn(),
       };
       managerRepos = {
         Alert: alertRepo,
@@ -271,6 +365,91 @@ describe('AlertsService', () => {
           'admin-1',
         ),
       ).rejects.toThrow(ConflictException);
+    });
+
+    it("a new manual alert supersedes the lake's older active alerts, audited to the admin", async () => {
+      const alertRepo = {
+        createQueryBuilder: jest.fn().mockReturnValue({
+          insert: jest.fn().mockReturnThis(),
+          into: jest.fn().mockReturnThis(),
+          values: jest.fn().mockReturnThis(),
+          orIgnore: jest.fn().mockReturnThis(),
+          execute: jest
+            .fn()
+            .mockResolvedValue({ identifiers: [{ id: 'new' }] }),
+        }),
+        findOneOrFail: jest.fn().mockResolvedValue({ id: 'new', tier: 'high' }),
+        find: jest.fn().mockResolvedValue([{ id: 'old' }]),
+        update: jest.fn(),
+      };
+      const auditRepo = { insert: jest.fn() };
+      const lakeRepo = { update: jest.fn() };
+      managerRepos = {
+        Alert: alertRepo,
+        AuditEntry: auditRepo,
+        Lake: lakeRepo,
+      };
+
+      const alert = await service.issueManual(
+        {
+          lakeId: 'lake-1',
+          tier: 'high',
+          title: 't',
+          body: 'b',
+          reason: 'flooding observed',
+        },
+        'admin-1',
+      );
+
+      expect(alert.id).toBe('new');
+      expect(alertRepo.update).toHaveBeenCalledTimes(1);
+      expect(lakeRepo.update).toHaveBeenCalledWith('lake-1', {
+        currentTier: 'high',
+      });
+      expect(auditRepo.insert).toHaveBeenCalledWith([
+        expect.objectContaining({
+          action: 'alert.supersede',
+          entityId: 'old',
+          actorId: 'admin-1',
+        }),
+      ]);
+    });
+
+    it('a manual alert with no lake clears nothing', async () => {
+      const alertRepo = {
+        createQueryBuilder: jest.fn().mockReturnValue({
+          insert: jest.fn().mockReturnThis(),
+          into: jest.fn().mockReturnThis(),
+          values: jest.fn().mockReturnThis(),
+          orIgnore: jest.fn().mockReturnThis(),
+          execute: jest
+            .fn()
+            .mockResolvedValue({ identifiers: [{ id: 'new' }] }),
+        }),
+        findOneOrFail: jest
+          .fn()
+          .mockResolvedValue({ id: 'new', tier: 'watch' }),
+        find: jest.fn(),
+        update: jest.fn(),
+      };
+      managerRepos = {
+        Alert: alertRepo,
+        AuditEntry: { insert: jest.fn() },
+        Lake: { update: jest.fn() },
+      };
+
+      await service.issueManual(
+        {
+          tier: 'watch',
+          title: 't',
+          body: 'b',
+          reason: 'district-wide advisory',
+        },
+        'admin-1',
+      );
+
+      expect(alertRepo.find).not.toHaveBeenCalled();
+      expect(alertRepo.update).not.toHaveBeenCalled();
     });
   });
 

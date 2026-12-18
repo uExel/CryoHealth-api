@@ -1,24 +1,26 @@
 # HANDOFF — CryoHealth-api — 2026-12-18
-Session: lake-last-observed  Model: claude-opus-5-5  Branch: fix/lake-last-observed  Goal: show real data freshness on cryohealth.io/lakes  Task: lake detail reports when geo last scored and observed a lake; history chart shows the newest points
+Session: alert-supersede  Model: claude-opus-5-5  Branch: fix/alert-supersede  Goal: lake tiers follow hazard scores again  Task: a new alert for a lake clears the lake's older active alerts
 
 ## State
-`main` is at 9c303fa (#51, SMTP optional) and production is up. The geo pipeline works: a manual `POST /admin/health/run` and `/admin/health/run-hazard` on 2026-12-18 scored all 6 lakes at 10:04 UTC (newest scene 2026-12-15), confirmed from the public `GET /lakes` (`currentScore.computedAt`, `currentArea.capturedAt`). cryohealth.io still showed "updated 2026-09-27" because it displays `Lake.updatedAt`, which only moves on a tier change or an admin edit. This branch is the API half of that fix; the dashboard half is cryohealth branch `fix/lake-last-observed`. Not merged, not deployed.
+`main` is at 9c303fa. **4 of 6 lakes are stuck on a tier their score no longer supports** (2026-12-18 run: shishper scores high but shows WATCH; khurdopin and badswat score high but show CRITICAL; passu scores watch but shows HIGH). Cause: alerts were never cleared (all 12 production alerts active, some from August), the active `(lakeId, tier)` unique index deduped every new alert into the old one at that tier, and `recordHazardScore` skips the `currentTier` update on a dedupe. So a lake could never return to a tier it had held before. Product decision (2026-12-18, user): **when a lake gets a new alert, its previous alerts are removed and only the newest is shown.** This branch implements that. Not merged, not deployed. Also open: PR #52 (`fix/lake-last-observed`), which rewrites this file too.
 
 ## Done this session
-- `lakeDetail` (`GET /lakes/:id/detail`) adds `last_scored_at` (newest `hazard_scores.computedAt`) and `last_observed_at` (newest `observations.capturedAt`) to the lake row. `GET /lakes` already carried the same values in `currentScore` / `currentArea`, so it is unchanged.
-- Bug fix: the detail history query took `ORDER BY observed_at ASC LIMIT 120`, i.e. the **oldest** 120 points, so once a lake passed 120 scores the chart froze (live: last point 2026-12-17, missing the 12-18 run). It now takes the newest 120 and re-sorts them ascending.
-- Two specs in `src/lakes/lakes.service.spec.ts` for both.
+- `AlertsService.recordHazardScore` and `issueManual`: before inserting a new alert for a lake, every active alert on that lake is set to `cleared` (`clearedAt` now), not deleted, so acks and history keep pointing at them. One `alert.supersede` audit row per cleared alert (`actorId` null for the pipeline, the admin for manual issues; `meta.supersededBy`). The public feed already lists only active alerts, so it shows the newest alert per lake.
+- Behaviour change: a manual alert at the same tier as an existing active one no longer 409s; it supersedes it. The 409 remains only for a concurrent-insert race.
+- Migration `1793800000000-SupersedeOlderActiveAlerts` (data only, irreversible): clears all but each lake's newest active alert with the same audit rows. Run against a throwaway Postgres seeded with the 12 production alerts: 6 cleared, 7 left active (one per lake + one with no lake), rerun is a no-op, and the stuck case (khurdopin back to high) inserts cleanly afterwards.
+- 5 new specs in `src/alerts/alerts.service.spec.ts`.
 
 ## Not done / deferred
-- The new SQL was not run against a database (no local Postgres in this session); only the unit specs check it. After deploy, `GET /lakes/<id>/detail` should show non-null `last_scored_at` and a history whose last point matches the newest hazard score.
-- `GET /hot-lakes` and `GET /admin/lakes` still report `"updatedAt" AS last_updated`, so the dashboard hot-lakes card and the admin lakes list keep the misleading date. Same fix pattern applies.
-- Open PR #50 also rewrites this file; whichever merges second resolves the conflict by keeping both states.
+- After deploy the next hazard run moves the 4 stuck lakes to their scored tier and creates real alerts with push/email/in-app notifications — including **Shishper going up to HIGH**. Expected, but tell whoever watches the alerts.
+- The migration clears Badswat's older HIGH alert but keeps the manual "Glaciers Burst in Ghizer" CRITICAL alert (newest), which the next run will in turn supersede when it moves Badswat to HIGH.
+- Not run: full suite with real deps (3 email suites need `nodemailer`, missing in the borrowed local node_modules; CI is the authority). No live check.
+- Whoever merges second of this and #52 resolves the HANDOFF.md conflict by keeping both states.
 
 ## Next action
-Merge this PR and let it deploy **before** the cryohealth PR, so the detail page has `last_scored_at` to read. Then check `GET /lakes/<id>/detail` as above.
+Merge; the deploy runs the migration. Then `POST /admin/health/run-hazard` and check `GET /lakes` tiers match the response tiers and `GET /alerts` shows one alert per lake.
 
 ## Open questions for a human
-- Should `last_updated` in `/hot-lakes` and `/admin/lakes` also mean "last scored"? — blocking: no
+- Should automatic downgrades (e.g. critical → high) need admin confirmation instead of applying directly? Today they apply directly, as every transition did before. — blocking: no
 
 ## Failed approaches (do not retry)
 - `npm run lint` runs with `--fix` and rewrites files; run `eslint <files>` without `--fix` on the files you changed.
@@ -27,10 +29,10 @@ Merge this PR and let it deploy **before** the cryohealth PR, so the detail page
 - none
 
 ## Files touched
-src/lakes/lakes.service.ts, src/lakes/lakes.service.spec.ts, docs/ai/HANDOFF.md
+src/alerts/alerts.service.ts, src/alerts/alerts.service.spec.ts, src/database/migrations/1793800000000-SupersedeOlderActiveAlerts.ts, docs/ai/HANDOFF.md
 
 ## Verification status
-tests: `npx jest src/lakes` 5 suites, 72 passed  tsc: only error is a missing `nodemailer` module in the borrowed local node_modules, unrelated  lint: 0 errors on changed files  review: none  qa: SQL not run against a database
+tests: `alerts.service.spec.ts` 22 passed (5 new); migration SQL run against local Postgres  tsc: clean apart from missing `nodemailer` locally  lint: 0 errors on changed files  review: none  qa: no live run
 
 ## Resume with
-/uexel:orient   (then: gh pr list --head fix/lake-last-observed)
+/uexel:orient   (then: gh pr list --head fix/alert-supersede)
